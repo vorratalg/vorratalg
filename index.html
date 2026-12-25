@@ -1,1 +1,1285 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#eef3f1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Vorrat">
+<!-- Bei jeder Änderung hochzählen (JJJJMMTT + laufende Nummer), sonst erscheint kein Update-Hinweis -->
+<meta name="app-version" content="2026122508">
+<title>Vorrat</title>
 
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.1.13/dist/index.global.js"></script>
+<!-- html5-qrcode nutzt automatisch window.BarcodeDetector. Safari hat den nicht, und der eingebaute
+     Ersatz-Decoder scheitert an dunklen Flächen links vom Barcode. Deshalb dieses Polyfill (ZXing-C++). -->
+<script defer src="https://cdn.jsdelivr.net/npm/barcode-detector@3.2.6/dist/iife/polyfill.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+
+<style type="text/tailwindcss">
+  @theme {
+    --color-paper: #eef3f1;
+    --color-ink: #14251f;
+    --color-soft: #586b64;
+    --color-line: #d7e0dc;
+    --color-leaf: #0f6b4f;
+    --color-leaf-soft: #d9ece4;
+    --color-alarm: #b3261e;
+    --color-warn: #8a5a00;
+  }
+</style>
+<style>
+  [hidden] { display: none !important; }
+  html, body { height: 100%; margin: 0; overflow: hidden; background: #eef3f1; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+  }
+  button { touch-action: manipulation; user-select: none; -webkit-user-select: none; cursor: pointer; }
+  button:focus-visible, input:focus-visible { outline: 3px solid #0f6b4f; outline-offset: 2px; }
+  .safe-top { padding-top: max(env(safe-area-inset-top), 16px); }
+  /* Ab iOS 26 zeichnet das iPhone oben eine Unschärfe über die App, außer ein deckendes, fixiertes
+     Element in voller Breite liegt am oberen Rand. Der Streifen verdeckt nur den leeren Rand der Kopfzeile. */
+  #topStrip { position: fixed; top: 0; left: 0; right: 0; height: max(env(safe-area-inset-top), 16px); background-color: #eef3f1; z-index: 20; }
+  .safe-bottom { padding-bottom: max(env(safe-area-inset-bottom), 8px); }
+  .no-bar { scrollbar-width: none; }
+  .no-bar::-webkit-scrollbar { display: none; }
+  /* Tastatur-Höhe auf iOS, wird per visualViewport gesetzt */
+  #sheet { padding-bottom: var(--kb, 0px); }
+  /* html5-qrcode wertet das Bild nur in CSS-Pixel-Größe aus. Dreifach groß anlegen und
+     optisch verkleinern gibt dem Decoder die dreifache Auflösung für feine Barcodes. */
+  #reader { border: 0 !important; flex: none; width: 300%; transform: scale(.33333); }
+  #qr-shaded-region { border-color: transparent !important; }
+  #qr-shaded-region > div { display: none; }
+  #reader video { display: block; }
+  @keyframes shake { 25% { transform: translateX(-10px); } 50% { transform: translateX(8px); } 75% { transform: translateX(-5px); } }
+  .shake { animation: shake .3s; }
+  @keyframes rise { from { transform: translateY(40px); opacity: 0; } }
+  .rise { animation: rise .18s ease-out; }
+  @media (prefers-reduced-motion: reduce) { .shake, .rise { animation: none; } }
+</style>
+</head>
+<body class="text-ink">
+
+<div id="topStrip" aria-hidden="true"></div>
+
+<!-- ───────────── PIN-Sperre ───────────── -->
+<section id="lock" class="fixed inset-0 z-50 flex flex-col items-center justify-center bg-paper px-6 safe-top safe-bottom">
+  <h1 class="text-2xl font-bold">Vorrat</h1>
+  <p id="lockMsg" class="mt-2 text-soft" aria-live="polite">Code eingeben</p>
+  <div id="dots" class="my-8 flex gap-5" aria-hidden="true"></div>
+  <div id="pad" class="grid grid-cols-3 gap-4"></div>
+</section>
+
+<!-- ───────────── Anmeldung (einmal pro Gerät) ───────────── -->
+<section id="login" hidden class="fixed inset-0 z-40 overflow-y-auto bg-paper px-6 safe-top safe-bottom">
+  <form id="loginForm" class="mx-auto max-w-sm pt-16">
+    <h1 class="text-2xl font-bold">Mit dem gemeinsamen Konto anmelden</h1>
+    <p class="mt-2 text-soft">Nur einmal pro Gerät nötig. Danach reicht der Code.</p>
+    <label class="mt-8 block font-semibold">E-Mail
+      <input name="email" type="email" required autocomplete="username" autocapitalize="none" spellcheck="false"
+        class="mt-1 h-14 w-full rounded-2xl border border-line bg-white px-4 text-base font-normal">
+    </label>
+    <label for="loginPw" class="mt-4 block font-semibold">Passwort</label>
+    <div class="relative mt-1">
+      <input id="loginPw" name="password" type="password" required autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false"
+        class="h-14 w-full rounded-2xl border border-line bg-white pl-4 pr-28 text-base font-normal">
+      <button type="button" id="pwToggle" aria-label="Passwort anzeigen" class="absolute right-1 top-1 h-12 rounded-xl px-3 font-semibold text-leaf active:bg-paper">Anzeigen</button>
+    </div>
+    <p id="loginError" role="alert" class="mt-4 min-h-6 text-alarm"></p>
+    <button id="loginBtn" class="mt-2 h-14 w-full rounded-2xl bg-leaf text-lg font-semibold text-white active:opacity-80 disabled:opacity-50">Anmelden</button>
+  </form>
+</section>
+
+<!-- ───────────── App ───────────── -->
+<div id="app" hidden class="mx-auto flex h-dvh max-w-xl flex-col">
+
+  <header class="safe-top shrink-0 px-4 pb-2">
+    <div class="flex items-center justify-between">
+      <div>
+        <h1 id="title" class="text-3xl font-bold">Vorrat</h1>
+        <p id="status" class="text-sm text-soft" aria-live="polite">Verbinde …</p>
+      </div>
+      <button id="lockBtn" class="flex h-11 items-center gap-1.5 rounded-full bg-white px-4 text-sm font-semibold text-soft active:bg-line">
+        <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+        Sperren
+      </button>
+    </div>
+    <div id="updateBox" hidden role="status" class="mt-2 flex items-center justify-between gap-3 rounded-2xl bg-leaf-soft py-2 pl-4 pr-2">
+      <span class="font-semibold">Neue Version verfügbar</span>
+      <button id="updateBtn" class="h-11 shrink-0 rounded-xl bg-leaf px-4 font-semibold text-white active:opacity-80 disabled:opacity-50">Jetzt laden</button>
+    </div>
+    <div id="errorBox" hidden class="mt-2 rounded-2xl bg-white p-4">
+      <p id="errorText" class="text-alarm"></p>
+      <div class="mt-3 grid grid-cols-2 gap-2">
+        <button id="reloginBtn" class="h-12 rounded-xl bg-paper font-semibold">Neu anmelden</button>
+        <button id="retryBtn" class="h-12 rounded-xl bg-leaf font-semibold text-white">Neu verbinden</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Vorrat -->
+  <main id="viewStock" class="flex min-h-0 flex-1 flex-col">
+    <div class="shrink-0 space-y-3 px-4 pb-3">
+      <div class="relative" data-search>
+        <input id="search" type="text" inputmode="search" enterkeyhint="search" placeholder="Produkt oder Marke suchen" aria-label="Produkt oder Marke suchen"
+               autocomplete="off" autocorrect="off" spellcheck="false"
+               class="h-12 w-full appearance-none rounded-2xl border border-line bg-white pl-4 pr-12 text-base placeholder:text-soft">
+        <button data-clear hidden aria-label="Suche löschen" class="absolute right-0 top-0 flex size-12 items-center justify-center text-2xl text-soft">×</button>
+        <div id="searchBox" hidden class="absolute inset-x-0 top-13 z-20 max-h-[45dvh] overflow-y-auto rounded-2xl border border-line bg-white shadow-lg"></div>
+      </div>
+      <div id="chips" class="no-bar -mx-4 flex gap-2 overflow-x-auto px-4 py-1" role="group" aria-label="Nach Ort filtern"></div>
+    </div>
+    <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6"><div id="list"></div></div>
+    <div class="shrink-0 px-4 pb-3 pt-2">
+      <button id="addBtn" class="h-14 w-full rounded-2xl bg-leaf text-lg font-semibold text-white active:opacity-80">+ Manuell hinzufügen</button>
+    </div>
+  </main>
+
+  <!-- Scanner -->
+  <main id="viewScan" hidden class="min-h-0 flex-1 overflow-y-auto px-4 pb-6">
+    <div class="relative flex aspect-square max-h-[52dvh] w-full items-center justify-center overflow-hidden rounded-3xl bg-ink">
+      <div id="reader"></div>
+      <div class="pointer-events-none absolute aspect-[88/50] w-[88%] rounded-2xl border-3 border-white shadow-[0_0_0_999px_rgb(0_0_0/.45)]"></div>
+      <div id="camMsg" class="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-ink p-6 text-center text-white">
+        <p id="camText">Kamera startet …</p>
+        <button id="camRetry" hidden class="h-12 rounded-xl bg-white px-6 font-semibold text-ink">Kamera starten</button>
+      </div>
+      <button id="scanCancel" class="absolute bottom-3 h-12 rounded-full bg-white px-6 font-semibold text-ink active:bg-line">Abbrechen</button>
+    </div>
+    <p class="mt-3 text-center text-soft">Barcode in den Rahmen halten, etwa 15–20 cm Abstand.</p>
+    <form id="codeForm" class="mt-5 flex gap-2">
+      <input id="codeInput" inputmode="numeric" autocomplete="off" placeholder="Barcode eintippen" aria-label="Barcode eintippen"
+             class="h-14 min-w-0 flex-1 rounded-2xl border border-line bg-white px-4 text-base placeholder:text-soft">
+      <button class="h-14 rounded-2xl bg-leaf px-6 font-semibold text-white active:opacity-80">Suchen</button>
+    </form>
+    <fieldset class="mt-6"><legend class="mb-1 font-semibold">Scan-Ton auf diesem Gerät</legend>
+      <div id="tones" class="grid grid-cols-3 gap-2"></div>
+    </fieldset>
+  </main>
+
+  <!-- Einkaufsliste -->
+  <main id="viewShop" hidden class="flex min-h-0 flex-1 flex-col">
+    <form id="shopForm" class="flex shrink-0 gap-2 px-4 pb-3">
+      <div class="relative min-w-0 flex-1" data-search>
+        <input id="shopInput" type="text" enterkeyhint="done" maxlength="120" placeholder="Was fehlt?" aria-label="Artikel auf die Einkaufsliste setzen"
+               autocomplete="off" autocorrect="off" spellcheck="false"
+               class="h-12 w-full appearance-none rounded-2xl border border-line bg-white pl-4 pr-12 text-base placeholder:text-soft">
+        <button type="button" data-clear hidden aria-label="Eingabe löschen" class="absolute right-0 top-0 flex size-12 items-center justify-center text-2xl text-soft">×</button>
+        <div id="shopBox" hidden class="absolute inset-x-0 top-13 z-20 max-h-[45dvh] overflow-y-auto rounded-2xl border border-line bg-white shadow-lg"></div>
+      </div>
+      <button aria-label="Auf die Liste setzen" class="size-12 shrink-0 rounded-2xl bg-leaf text-2xl font-semibold text-white active:opacity-80">+</button>
+    </form>
+    <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6"><div id="shopList"></div></div>
+    <div id="putAwayBar" hidden class="shrink-0 px-4 pb-3 pt-2">
+      <button id="putAwayBtn" class="h-14 w-full rounded-2xl bg-leaf text-lg font-semibold text-white active:opacity-80"></button>
+    </div>
+  </main>
+
+  <!-- Tab-Leiste -->
+  <nav class="safe-bottom grid shrink-0 grid-cols-3 border-t border-line bg-white pt-1">
+    <button data-tab="stock" class="flex h-14 flex-col items-center justify-center gap-0.5 text-xs font-semibold">
+      <svg class="size-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h16v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM3 4h18v4H3zM10 12h4"/></svg>
+      Vorrat
+    </button>
+    <button data-tab="scan" class="flex h-14 flex-col items-center justify-center gap-0.5 text-xs font-semibold">
+      <svg class="size-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3M8 8v8M12 8v8M16 8v8"/></svg>
+      Scanner
+    </button>
+    <button data-tab="shop" class="flex h-14 flex-col items-center justify-center gap-0.5 text-xs font-semibold">
+      <span class="relative">
+        <svg class="size-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h2l2.4 11h10.2L20 8H6"/><circle cx="9" cy="19.5" r="1.2"/><circle cx="16.5" cy="19.5" r="1.2"/></svg>
+        <span id="shopBadge" hidden class="absolute -right-3 -top-1.5 min-w-5 rounded-full bg-leaf px-1 text-center text-xs leading-5 text-white"></span>
+      </span>
+      Einkauf
+    </button>
+  </nav>
+</div>
+
+<!-- ───────────── Bottom-Sheet ───────────── -->
+<div id="sheet" hidden class="fixed inset-0 z-30 flex items-end justify-center bg-ink/40">
+  <div id="sheetBody" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" tabindex="-1"
+       class="rise safe-bottom max-h-[94%] w-full max-w-xl overflow-y-auto overscroll-contain rounded-t-3xl bg-white px-5 outline-none"></div>
+</div>
+
+<!-- ───────────── Hinweis ───────────── -->
+<div id="toast" hidden role="status" class="fixed inset-x-4 z-40 mx-auto flex max-w-md items-center justify-between gap-3 rounded-2xl bg-ink py-2 pl-4 pr-2 text-white" style="top:max(calc(env(safe-area-inset-top) + 8px), 16px)">
+  <span id="toastText" class="min-w-0 break-words py-2"></span>
+  <button id="toastBtn" class="h-11 shrink-0 rounded-xl px-4 font-semibold text-leaf-soft"></button>
+</div>
+
+<script type="module">
+/* ───────────── Konfiguration ───────────── */
+const firebaseConfig = {
+  apiKey: "AIzaSyDtIU_Z7fv1nNx14ypdPgiN2iQjkv6Pf_E",
+  authDomain: "vorratheineke.firebaseapp.com",
+  projectId: "vorratheineke",
+  storageBucket: "vorratheineke.firebasestorage.app",
+  messagingSenderId: "513220794901",
+  appId: "1:513220794901:web:f025dfecdc42ecb2b70c1c"
+};
+const WG_PIN = "1111";
+const FIREBASE = "https://www.gstatic.com/firebasejs/10.14.1/";
+
+/* ───────────── Orte und Kategorien ───────────── */
+// Der Ort steht in Firestore aus Kompatibilität im Feld "category", die Warengruppe in "group"
+const PLACES = [
+  { name: "Kühlschrank",    color: "#2f7fc1" },
+  { name: "Vorratsschrank", color: "#c98a1b" },
+  { name: "Vorratskammer",  color: "#b0563a" },
+  { name: "Kaffeevorrat",   color: "#5b3a29" },
+  { name: "Tiefkühl",       color: "#6a5fc7" },
+  { name: "Sonstiges",      color: "#7b8a84" }
+];
+// Reihenfolge ungefähr wie im Supermarkt. off = Kategorien von Open Food Facts, de = Wörter im Produktnamen
+const GROUPS = ["Obst & Gemüse", "Brot & Backwaren", "Milchprodukte & Eier", "Fleisch & Fisch", "Nudeln, Reis & Getreide",
+  "Konserven", "Saucen & Gewürze", "Backzutaten", "Brotaufstriche", "Fertiggerichte", "Süßes & Snacks", "Getränke", "Haushalt", "Sonstiges"];
+const GROUP_RULES = [
+  { g: "Haushalt",             de: /spülm|spültab|waschm|reiniger|toilettenpap|klopap|küchenrolle|müllbeutel|seife|zahnpasta|shampoo|taschent|alufolie|backpapier/ },
+  { g: "Milchprodukte & Eier", off: /:milks|milk-substitutes|plant-based-milk/ },
+  { g: "Getränke",             off: /beverages|waters|juices|sodas|coffees|:teas|beers|wines|drinks/, de: /saft|schorle|wasser|cola|limo|\bbier|pils|(^|rot|weiß|\s)wein\b|kaffee|\btee|tee\b|espresso|sekt\b/ },
+  { g: "Brotaufstriche",       off: /spreads|jams|honeys|nut-butters|marmalades/, de: /marmelade|honig|konfitüre|nutella|aufstrich|nusscreme|erdnussbutter|erdnussmus/ },
+  { g: "Konserven",            off: /canned|preserves|pickle/, de: /dose\b|dosen|konserve|passiert|gewürzgurk|sauerkraut|kidneybohnen|kichererbsen/ },
+  { g: "Süßes & Snacks",       off: /snacks|chocolate|candies|confection|biscuits|cakes|crisps|ice-creams|desserts/, de: /schoko|keks|gummi|chips|bonbon|riegel|(^|\s|speise)eis\b|kuchen|nüsse|mandeln|salzstangen|waffel|lakritz/ },
+  { g: "Saucen & Gewürze",     off: /sauces|condiments|spices|herbs|vinegars|-oils|mustards|ketchup|seasonings|broths/, de: /sauce|soße|pesto|ketchup|senf\b|mayo|essig|öl\b|gewürz|salz\b|pfeffer|brühe|curry|oregano|basilikum/ },
+  { g: "Fertiggerichte",       off: /meals|pizzas|soups/, de: /pizza|suppe|lasagne|fertig|eintopf|ravioli/ },
+  { g: "Backzutaten",          off: /flours|sugars|baking|yeasts/, de: /mehl|zucker|hefe\b|backpulver|vanille|stärke|natron/ },
+  { g: "Fleisch & Fisch",      off: /meats|sausages|hams|fishes|seafood|poultry/, de: /wurst|würst|schinken|salami|hack|hähnchen|fleisch|lachs|fisch|speck|garnelen/ },
+  { g: "Milchprodukte & Eier", off: /dairies|cheeses|yogurts|:eggs|butters|creams/, de: /milch|käse|joghurt|quark|butter|sahne|\beier\b|mozzarella|feta|skyr|parmesan|gouda/ },
+  { g: "Brot & Backwaren",     off: /breads|bakery|:buns/, de: /brot|brötchen|toast|wraps?\b|baguette|tortilla/ },
+  { g: "Nudeln, Reis & Getreide", off: /pastas|:rices|cereals|noodles|legumes|mueslis|:oat/, de: /nudel|spag?hetti|pasta\b|penne|fusilli|reis\b|linsen|hafer|müsli|couscous|quinoa|bulgur|cornflakes|gnocchi/ },
+  { g: "Obst & Gemüse",        off: /vegetables|fruits|potatoes|salads/, de: /tomate|gurke|paprika|zwiebel|kartoffel|möhre|karotte|salat|spinat|erbsen|brokkoli|mais\b|bohnen|apfel|äpfel|banane|beeren|zitrone|obst|gemüse|knoblauch|pilze|champignon/ }
+];
+const placeOf = p => PLACES.some(x => x.name === p) ? p : "Sonstiges";
+const groupOf = g => GROUPS.includes(g) ? g : "";
+const guessGroup = name => GROUP_RULES.find(r => r.de?.test(name.toLowerCase()))?.g ?? "Sonstiges";
+const guessPlace = group => ["Milchprodukte & Eier", "Fleisch & Fisch"].includes(group) ? "Kühlschrank" : "Vorratsschrank";
+
+/* ───────────── Helfer ───────────── */
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} }
+};
+// Für Suche und IDs: Kleinschreibung, ohne Umlautpunkte und Akzente ("kase" findet "Käse")
+const fold = s => String(s ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/ß/g, "ss").trim();
+// UPC-A (12-stellig) ist EAN-13 mit führender 0: einheitlich speichern und vergleichen
+const normCode = c => { const d = String(c ?? "").replace(/\D/g, ""); return d.length === 12 ? "0" + d : d; };
+const slugPid = (name, brand = "") => "n_" + fold(`${name} ${brand}`).replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 100);
+const byName = (a, b) => a.name.localeCompare(b.name, "de") || String(a.expiry ?? "").localeCompare(String(b.expiry ?? ""));
+const clampQty = v => Math.min(999, Math.max(1, parseInt(v, 10) || 1));
+
+let toastTimer;
+function toast(text, action, label = "Rückgängig") {
+  $("toastText").textContent = text;
+  $("toastBtn").hidden = !action;
+  $("toastBtn").textContent = label;
+  $("toastBtn").onclick = () => { $("toast").hidden = true; action?.(); };
+  $("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("toast").hidden = true, action ? 6000 : 3000);
+}
+
+/* ───────────── MHD ───────────── */
+const MONTHS = ["jan", "feb", "mar", "apr", "mai", "jun", "jul", "aug", "sep", "okt", "nov", "dez"];
+// Liest ein Datum aus getipptem oder per iPhone-Textscan eingefügtem Text, z. B. "MHD 03.01.27 L4711", "030127", "01/2027"
+function parseMhd(text) {
+  let t = fold(text).replace(/(\d)o|o(?=\d)/g, "$10");
+  t = t.replace(/\b(jan|feb|mar|apr|mai|may|jun|jul|aug|sep|okt|oct|nov|dez|dec)[a-z]*\.?/g, (_, m) =>
+    `.${MONTHS.indexOf({ may: "mai", oct: "okt", dec: "dez" }[m] ?? m) + 1}.`).replace(/\s*\.[\s.]*/g, ".");
+  const now = new Date(), S = "[.\\-/, ]+";
+  const make = (y, m, d) => {
+    if (y < 100) y += 2000;
+    if (m < 1 || m > 12 || y < now.getFullYear() - 3 || y > now.getFullYear() + 20) return null;
+    d ??= new Date(y, m, 0).getDate(); // nur Monat angegeben: gilt bis Monatsende
+    const x = new Date(y, m - 1, d);
+    return d >= 1 && x.getMonth() === m - 1 ? `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}` : null;
+  };
+  const pair = (a, b) => {               // "01/27" = Monat/Jahr, "03.01" = Tag.Monat
+    if (b > 12) return make(b, a);
+    const y = now.getFullYear(), iso = make(y, b, a);
+    return iso && daysLeft(iso) < -60 ? make(y + 1, b, a) : iso;
+  };
+  const tries = [
+    [`(\\d{4})${S}(\\d{1,2})${S}(\\d{1,2})`, m => make(+m[1], +m[2], +m[3])],
+    [`(\\d{1,2})${S}(\\d{1,2})${S}(\\d{4}|\\d{2})`, m => make(+m[3], +m[2], +m[1])],
+    [`(\\d{2})(\\d{2})(\\d{4}|\\d{2})`, m => make(+m[3], +m[2], +m[1])],
+    [`(\\d{1,2})${S}(\\d{4})`, m => make(+m[2], +m[1])],
+    [`(\\d{1,2})${S}(\\d{2})`, m => pair(+m[1], +m[2])],
+    [`(\\d{2})(\\d{2})`, m => pair(+m[1], +m[2])]
+  ];
+  for (const [re, fn] of tries)
+    for (const m of t.matchAll(new RegExp(`(?:^|[^\\d])${re}(?!\\d)`, "g"))) { const iso = fn(m); if (iso) return iso; }
+  return null;
+}
+const isoDate = iso => { const [y, m, d] = iso.split("-").map(Number); return new Date(y, m - 1, d); };
+function daysLeft(iso) { const n = new Date(); return Math.round((isoDate(iso) - new Date(n.getFullYear(), n.getMonth(), n.getDate())) / 864e5); }
+const fmtDate = iso => { const [y, m, d] = iso.split("-"); return `${d}.${m}.${y.slice(2)}`; };
+function mhdHtml(iso) {
+  if (!iso) return "";
+  const n = daysLeft(iso);
+  return n < 0 ? `<span class="font-semibold text-alarm">abgelaufen ${fmtDate(iso)}</span>`
+    : n <= 7 ? `<span class="font-semibold text-warn">${n === 0 ? "läuft heute ab" : n === 1 ? "läuft morgen ab" : `noch ${n} Tage`}</span>`
+    : `<span>MHD ${fmtDate(iso)}</span>`;
+}
+
+/* ───────────── Zustand ───────────── */
+let unlocked = false, tab = "stock", filter = "Alle";
+let raw = { items: [], catalog: [], shopping: [] };                  // Rohdaten aus Firestore
+let loaded = {}, denied = {};
+let products = new Map();  // Vorratskatalog: pid -> { pid, name, brand, barcode, group, place, min }
+let items = [];            // Bestände: je Produkt, Ort und MHD ein Eintrag
+let shopping = [];
+let sheetMode = null;      // { type: "product" | "item", id }
+let putAway = null;        // IDs der gekauften Artikel, die gerade eingeräumt werden
+let lookupToken = 0;       // verwirft veraltete API-Antworten
+const backfilled = new Set();
+
+function rebuild() {
+  const cat = new Map(raw.catalog.map(c => [c.id, c]));
+  products = new Map();
+  const add = (pid, x, place) => products.set(pid, {
+    pid, name: String(x.name ?? ""), brand: String(x.brand ?? ""), barcode: normCode(x.barcode),
+    group: groupOf(x.group) || guessGroup(String(x.name ?? "")), place: placeOf(place), min: Number(x.min) || 0
+  });
+  const pidOf = x => x.pid || (normCode(x.barcode) ? "bc_" + normCode(x.barcode) : slugPid(x.name));
+  raw.items.forEach(x => { const pid = pidOf(x); if (!products.has(pid)) add(pid, x, x.category); });
+  cat.forEach((c, pid) => add(pid, c, c.place));
+  items = raw.items.map(x => {
+    const p = products.get(pidOf(x));
+    return { id: x.id, pid: p.pid, name: p.name, brand: p.brand, group: p.group, barcode: p.barcode, place: placeOf(x.category),
+             quantity: Math.max(0, Number(x.quantity) || 0), expiry: /^\d{4}-\d\d-\d\d$/.test(x.expiry) ? x.expiry : "" };
+  });
+  shopping = raw.shopping.map(s => ({ id: s.id, name: String(s.name ?? ""), brand: String(s.brand ?? ""), quantity: Math.max(1, Number(s.quantity) || 1),
+    group: products.get(s.id)?.group ?? (groupOf(s.group) || guessGroup(String(s.name ?? ""))), done: !!s.done }));
+  // Artikel aus der ersten App-Version einmalig in den Katalog übernehmen
+  if (loaded.items && loaded.catalog && !denied.catalog)
+    for (const it of items) if (!cat.has(it.pid) && !backfilled.has(it.pid)) { backfilled.add(it.pid); saveProduct(products.get(it.pid)); }
+}
+const stockOf = pid => items.filter(i => i.pid === pid);
+const totalOf = pid => stockOf(pid).reduce((s, i) => s + i.quantity, 0);
+
+function refresh() {
+  rebuild();
+  renderChips(); renderList(); renderShop();
+  if (sheetMode?.type === "product") renderBatches();
+  if (sheetMode?.type === "item") renderItemLive();
+}
+
+/* ───────────── PIN ───────────── */
+let pin = "";
+function drawDots() {
+  $("dots").innerHTML = [0, 1, 2, 3].map(i =>
+    `<span class="size-4 rounded-full border-2 border-leaf ${i < pin.length ? "bg-leaf" : ""}"></span>`).join("");
+}
+$("pad").innerHTML = ["1","2","3","4","5","6","7","8","9","","0","del"].map(k =>
+  k === "" ? "<span></span>" :
+  `<button data-key="${k}" ${k === "del" ? 'aria-label="Letzte Ziffer löschen"' : ""}
+    class="size-20 rounded-full text-3xl font-medium active:bg-leaf-soft ${k === "del" ? "" : "bg-white"}">${k === "del" ? "⌫" : k}</button>`).join("");
+
+function pressKey(k) {
+  if (unlocked || pin.length === 4) return;
+  if (k === "del") pin = pin.slice(0, -1); else pin += k;
+  $("lockMsg").textContent = "Code eingeben";
+  drawDots();
+  if (pin.length < 4) return;
+  setTimeout(() => {
+    const ok = pin === WG_PIN;
+    pin = ""; drawDots();
+    if (ok) return unlock();
+    $("lockMsg").textContent = "Falscher Code, bitte nochmal";
+    $("dots").classList.add("shake");
+    setTimeout(() => $("dots").classList.remove("shake"), 350);
+  }, 120);
+}
+$("pad").addEventListener("click", e => {
+  const b = e.target.closest("[data-key]"); if (b) pressKey(b.dataset.key);
+});
+document.addEventListener("keydown", e => {
+  if (!unlocked) {
+    if (/^\d$/.test(e.key)) pressKey(e.key);
+    else if (e.key === "Backspace") pressKey("del");
+  } else if (e.key === "Escape" && !$("sheet").hidden) closeSheet();
+});
+function unlock() {
+  unlocked = true;
+  store.set("vorratheineke_unlocked", "1");
+  $("lock").hidden = true; $("app").hidden = false;
+  showTab("stock");
+  connect();
+}
+function lock() {
+  unlocked = false;
+  store.set("vorratheineke_unlocked", null);
+  closeSheet(); disconnect(); syncCamera();
+  $("toast").hidden = true;
+  $("login").hidden = true;
+  $("app").hidden = true; $("lock").hidden = false;
+}
+$("lockBtn").onclick = lock;
+
+/* ───────────── Firestore ───────────── */
+let fs = null, db = null, au = null, auth = null, unsubs = [], connectRun = 0;
+
+async function connect() {
+  const run = ++connectRun;
+  $("errorBox").hidden = true;
+  $("status").textContent = "Verbinde …";
+  try {
+    if (!db) {
+      const [appMod, fsMod, auMod] = await Promise.all([
+        import(FIREBASE + "firebase-app.js"), import(FIREBASE + "firebase-firestore.js"), import(FIREBASE + "firebase-auth.js")
+      ]);
+      if (!db) {
+        const app = appMod.initializeApp(firebaseConfig);
+        fs = fsMod; au = auMod;
+        auth = au.getAuth(app); db = fs.getFirestore(app);
+      }
+    }
+    await auth.authStateReady(); // gespeicherte Anmeldung dieses Geräts laden
+    if (run !== connectRun) return; // zwischenzeitlich gesperrt
+    if (!auth.currentUser) { $("status").textContent = "Nicht angemeldet"; $("login").hidden = false; return; }
+    ["items", "catalog", "shopping"].forEach(listen);
+  } catch (e) {
+    if (run === connectRun) dbError(e);
+  }
+}
+function listen(name) {
+  unsubs.push(fs.onSnapshot(fs.collection(db, name), { includeMetadataChanges: true }, snap => {
+    raw[name] = snap.docs.map(d => ({ ...d.data(), id: d.id }));
+    if (!snap.metadata.fromCache) loaded[name] = true;
+    if (name === "items") $("status").textContent = snap.metadata.fromCache
+      ? "Offline – Änderungen werden später übertragen" : `${snap.docs.length} Einträge, live`;
+    refresh();
+  }, e => {
+    if (name === "items") return dbError(e);
+    console.error(name, e);
+    denied[name] = true;
+    if (!$("errorBox").hidden) return;
+    $("errorText").textContent = "Katalog und Einkaufsliste sind noch gesperrt. In Firestore fehlen die neuen Regeln für „catalog“ und „shopping“.";
+    $("errorBox").hidden = false;
+  }));
+}
+function stopListening() { unsubs.forEach(u => u()); unsubs = []; loaded = {}; denied = {}; }
+function disconnect() {
+  connectRun++;
+  stopListening();
+  raw = { items: [], catalog: [], shopping: [] };
+  $("search").value = ""; $("shopInput").value = ""; hideSuggest();
+  refresh();
+}
+function dbError(e) {
+  console.error(e);
+  loaded.items = false;
+  $("status").textContent = "Nicht verbunden";
+  $("errorText").textContent = e?.code === "permission-denied"
+    ? "Firestore verweigert den Zugriff. Bitte neu anmelden oder die Nutzer-ID in den Firestore-Regeln prüfen."
+    : "Keine Verbindung zur Datenbank. Bitte Internetverbindung prüfen.";
+  $("errorBox").hidden = false;
+}
+// Anmeldung: Das Passwort geht direkt an Firebase und wird hier nirgends gespeichert
+const LOGIN_ERRORS = {
+  "auth/too-many-requests": "Zu viele Versuche. Bitte einige Minuten warten.",
+  "auth/network-request-failed": "Keine Internetverbindung.",
+  "auth/operation-not-allowed": "Anmeldung per E-Mail/Passwort ist in der Firebase-Konsole noch nicht aktiviert.",
+  "auth/configuration-not-found": "Authentication ist in der Firebase-Konsole noch nicht aktiviert."
+};
+function showPassword(on) {
+  $("loginPw").type = on ? "text" : "password";
+  $("pwToggle").textContent = on ? "Verbergen" : "Anzeigen";
+  $("pwToggle").setAttribute("aria-label", on ? "Passwort verbergen" : "Passwort anzeigen");
+}
+$("pwToggle").onclick = () => showPassword($("loginPw").type === "password");
+$("loginForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  showPassword(false); // beim Absenden immer wieder verbergen
+  const f = e.target.elements;
+  $("loginError").textContent = "";
+  $("loginBtn").disabled = true;
+  try {
+    await au.signInWithEmailAndPassword(auth, f.email.value.trim(), f.password.value);
+    e.target.reset();
+    document.activeElement?.blur();
+    $("login").hidden = true;
+    if (unlocked) connect();
+  } catch (err) {
+    console.warn(err.code);
+    $("loginError").textContent = LOGIN_ERRORS[err.code] ??
+      (/credential|password|user|email/.test(err.code) ? "E-Mail oder Passwort ist falsch." : "Anmeldung fehlgeschlagen. Bitte erneut versuchen.");
+  } finally { $("loginBtn").disabled = false; }
+});
+$("reloginBtn").onclick = async () => {
+  disconnect();
+  try { await auth?.signOut(); } catch (e) { console.error(e); }
+  connect();
+};
+$("retryBtn").onclick = () => { stopListening(); connect(); };
+
+// Schreibvorgänge nicht abwarten: Firestore zeigt sie sofort lokal an und synchronisiert im Hintergrund
+function write(action) {
+  if (!db) return toast("Noch keine Verbindung zur Datenbank");
+  action().catch(e => {
+    console.error(e);
+    toast(e.code === "permission-denied" ? "Änderung abgelehnt (Firestore-Regeln)" : "Speichern fehlgeschlagen");
+  });
+}
+const ref = (id, col = "items") => fs.doc(db, col, id);
+
+function saveProduct({ pid, name, brand, barcode, group, place, min }) {
+  if (denied.catalog) return;
+  const data = { name, brand, barcode, group, place };
+  if (min !== undefined) data.min = min;
+  write(() => fs.setDoc(ref(pid, "catalog"), data, { merge: true }));
+}
+// Feste ID je Produkt, Ort und MHD: Buchen zwei Personen gleichzeitig, wird addiert statt doppelt angelegt
+function stockTarget(pid, place, expiry) {
+  return items.find(i => i.pid === pid && i.place === place && i.expiry === expiry)?.id ?? `${pid}__${place}__${expiry || "ohne"}`;
+}
+const stockData = (p, place, expiry, qty) => ({ pid: p.pid, name: p.name, brand: p.brand, barcode: p.barcode, category: place, expiry, quantity: fs.increment(qty) });
+
+function addStock(p, qty, place, expiry, shopId = p.pid) {
+  const target = stockTarget(p.pid, place, expiry);
+  const emptied = stockOf(p.pid).filter(i => i.quantity <= 0 && i.id !== target);
+  write(() => fs.setDoc(ref(target), stockData(p, place, expiry, qty), { merge: true }));
+  emptied.forEach(i => write(() => fs.deleteDoc(ref(i.id))));
+  for (const id of new Set([p.pid, shopId])) if (shopping.some(s => s.id === id)) write(() => fs.deleteDoc(ref(id, "shopping")));
+}
+// Verschiebt n Stück an einen anderen Ort oder auf ein anderes MHD
+function transfer(it, n, place, expiry) {
+  const target = stockTarget(it.pid, place, expiry);
+  if (target === it.id) return;
+  write(() => {
+    const b = fs.writeBatch(db);
+    b.set(ref(target), stockData(products.get(it.pid), place, expiry, n), { merge: true });
+    n >= it.quantity ? b.delete(ref(it.id)) : b.update(ref(it.id), { quantity: fs.increment(-n) });
+    return b.commit();
+  });
+}
+function changeQty(id, delta) {
+  const it = items.find(i => i.id === id);
+  if (!it || it.quantity + delta < 0) return;
+  const left = totalOf(it.pid) + delta; // Firestore meldet die Änderung erst nach dem Schreiben zurück
+  write(() => fs.updateDoc(ref(id), { quantity: fs.increment(delta) }));
+  if (left === 0 && !shopping.some(s => s.id === it.pid))
+    toast(`„${it.name}“ ist aufgebraucht`, () => addShop(products.get(it.pid)), "Auf die Liste");
+}
+function removeItem(id) {
+  const old = raw.items.find(i => i.id === id), it = items.find(i => i.id === id);
+  if (!it) return;
+  const { id: _, ...data } = old;
+  write(() => fs.deleteDoc(ref(id)));
+  toast(`„${it.name}“ gelöscht`, () => write(() => fs.setDoc(ref(id), data)));
+}
+function addShop(p, qty = 1) {
+  if (denied.shopping) return toast("Einkaufsliste gesperrt (Firestore-Regeln fehlen)");
+  const id = p.pid ?? slugPid(p.name), old = shopping.find(s => s.id === id);
+  write(() => fs.setDoc(ref(id, "shopping"), { name: p.name, brand: p.brand ?? "", group: p.group ?? guessGroup(p.name), done: false,
+    quantity: old && !old.done ? fs.increment(qty) : qty }, { merge: true }));
+  toast(`„${p.name}“ steht auf der Einkaufsliste`);
+}
+
+/* ───────────── Suche mit Vorschlägen aus dem Katalog ───────────── */
+function matches(p, q) {
+  const hay = fold(`${p.name} ${p.brand} ${p.group}`) + " " + p.barcode;
+  return fold(q).split(/\s+/).every(w => hay.includes(w));
+}
+function searchProducts(q) {
+  const f = fold(q);
+  if (!f) return [];
+  const score = p => { const n = fold(p.name); return n.startsWith(f) ? 0 : n.includes(" " + f) ? 1 : fold(p.brand).startsWith(f) ? 2 : n.includes(f) ? 3 : 4; };
+  return [...products.values()].filter(p => matches(p, q)).map(p => ({ p, s: score(p) }))
+    .sort((a, b) => a.s - b.s || byName(a.p, b.p)).slice(0, 7).map(x => x.p);
+}
+function suggestHtml(q, withBrands) {
+  const f = fold(q), brands = new Map();
+  if (f && withBrands) for (const p of products.values())
+    if (p.brand && fold(p.brand).includes(f) && fold(p.brand) !== f) brands.set(p.brand, (brands.get(p.brand) ?? 0) + 1);
+  const row = (attr, main, sub) => `<button type="button" ${attr} class="flex min-h-13 w-full items-center justify-between gap-3 border-b border-line px-4 py-2 text-left last:border-0 active:bg-paper">
+    <span class="min-w-0 break-words">${main}</span><span class="shrink-0 text-sm text-soft">${sub}</span></button>`;
+  return [...brands].slice(0, 2).map(([b, n]) => row(`data-brand="${esc(b)}"`, `Marke <b>${esc(b)}</b>`, `${n} ${n === 1 ? "Produkt" : "Produkte"}`)).join("") +
+    searchProducts(q).map(p => { const t = totalOf(p.pid);
+      return row(`data-pid="${esc(p.pid)}"`, `<b class="font-medium">${esc(p.name)}</b>${p.brand ? ` <span class="text-soft">${esc(p.brand)}</span>` : ""}`, t ? `${t} da` : "nicht da"); }).join("");
+}
+function hideSuggest() { $("searchBox").hidden = true; $("shopBox").hidden = true; syncClear(); }
+function syncClear() { document.querySelectorAll("[data-search]").forEach(w => w.querySelector("[data-clear]").hidden = !w.querySelector("input").value); }
+function attachSuggest(input, box, { brands = false, onPick, onInput }) {
+  const show = () => { const h = suggestHtml(input.value, brands); box.innerHTML = h; box.hidden = !h; syncClear(); };
+  input.addEventListener("input", () => { show(); onInput?.(); });
+  input.addEventListener("focus", show);
+  box.addEventListener("click", e => {
+    const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.brand) { input.value = b.dataset.brand; onInput?.(); } else onPick(products.get(b.dataset.pid));
+    hideSuggest(); input.blur();
+  });
+  input.parentElement.querySelector("[data-clear]")?.addEventListener("click", () => {
+    input.value = ""; hideSuggest(); onInput?.(); input.focus();
+  });
+}
+document.addEventListener("click", e => { if (!e.target.closest("[data-search]")) hideSuggest(); });
+attachSuggest($("search"), $("searchBox"), { brands: true, onInput: () => renderList(), onPick: p => openProduct(p.pid) });
+$("search").addEventListener("keydown", e => { if (e.key === "Enter") { hideSuggest(); e.target.blur(); } });
+
+/* ───────────── Vorratsliste ───────────── */
+const EXPIRING = "Läuft ab";
+const expiring = () => items.filter(i => i.expiry && i.quantity > 0 && daysLeft(i.expiry) <= 7);
+let chipSig = "";
+function renderChips() {
+  const n = expiring().length;
+  if (filter === EXPIRING && !n) filter = "Alle";
+  const sig = filter + n;
+  if (sig === chipSig) return;
+  chipSig = sig;
+  $("chips").innerHTML = ["Alle", ...(n ? [EXPIRING] : []), ...PLACES.map(c => c.name)].map(c =>
+    `<button data-filter="${c}" aria-pressed="${c === filter}"
+      class="h-11 shrink-0 rounded-full px-4 font-semibold ${c === filter ? "bg-ink text-white" : c === EXPIRING ? "bg-white text-warn" : "bg-white text-soft"}">${c}${c === EXPIRING ? ` (${n})` : ""}</button>`).join("");
+}
+$("chips").addEventListener("click", e => {
+  const b = e.target.closest("[data-filter]"); if (!b) return;
+  filter = b.dataset.filter; renderChips(); renderList();
+});
+
+const ICON_TRASH = `<svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>`;
+const qtyButtons = it => `
+  <button data-act="minus" data-id="${esc(it.id)}" ${it.quantity <= 0 ? "disabled" : ""} aria-label="${esc(it.name)}: eins weniger"
+    class="size-12 shrink-0 rounded-2xl bg-paper text-2xl font-semibold active:bg-line disabled:opacity-35">−</button>
+  <span class="min-w-8 shrink-0 text-center text-xl font-bold tabular-nums ${it.quantity <= 0 ? "text-alarm" : ""}">${it.quantity}</span>
+  <button data-act="plus" data-id="${esc(it.id)}" aria-label="${esc(it.name)}: eins mehr"
+    class="size-12 shrink-0 rounded-2xl bg-leaf-soft text-2xl font-semibold text-leaf active:opacity-70">+</button>`;
+
+function rowHtml(it, withPlace) {
+  const sub = [it.brand && esc(it.brand), withPlace === true && it.place, it.quantity > 0 && mhdHtml(it.expiry)].filter(Boolean).join(" · ");
+  return `<li class="flex items-center gap-1 py-1.5 pr-2">
+    <button data-act="del" data-id="${esc(it.id)}" aria-label="${esc(it.name)} löschen"
+      class="flex h-12 w-10 shrink-0 items-center justify-center rounded-xl text-soft active:bg-paper">${ICON_TRASH}</button>
+    <button data-act="open" data-id="${esc(it.id)}" class="min-h-12 min-w-0 flex-1 rounded-xl text-left active:bg-paper">
+      <span class="block hyphens-auto break-words font-medium leading-snug ${it.quantity <= 0 ? "text-soft" : ""}">${esc(it.name)}&nbsp;<span class="text-soft" aria-hidden="true">›</span></span>
+      ${sub ? `<span class="block text-sm leading-snug text-soft">${sub}</span>` : ""}
+    </button>${qtyButtons(it)}
+  </li>`;
+}
+const card = rows => `<ul class="divide-y divide-line rounded-2xl bg-white">${rows}</ul>`;
+const emptyText = t => `<p class="py-16 text-center text-soft">${t}</p>`;
+
+let lastSig = "";
+function renderList() {
+  const q = $("search").value.trim();
+  // Nur neu zeichnen, wenn sich etwas Sichtbares geändert hat (sonst gehen schnelle Taps verloren)
+  const sig = JSON.stringify([items, q, filter, loaded.items, new Date().getDate()]);
+  if (sig === lastSig) return;
+  lastSig = sig;
+
+  if (filter === EXPIRING) {
+    $("list").innerHTML = card(expiring().filter(i => !q || matches(i, q)).sort((a, b) => a.expiry.localeCompare(b.expiry)).map(i => rowHtml(i, true)).join(""));
+    return;
+  }
+  const hits = items.filter(i => (filter === "Alle" || i.place === filter) && (!q || matches(i, q)) &&
+    // leere Einträge ausblenden, solange am selben Ort noch etwas davon da ist
+    (i.quantity > 0 || !items.some(o => o.pid === i.pid && o.place === i.place && o.quantity > 0)));
+  if (!hits.length) {
+    $("list").innerHTML = !loaded.items && !items.length ? "" : emptyText(q ? "Nichts davon im Vorrat." : items.length ? "Hier liegt noch nichts."
+      : "Noch nichts eingelagert.<br>Scanne einen Barcode oder füge den ersten Artikel manuell hinzu.");
+    return;
+  }
+  $("list").innerHTML = PLACES.map(c => {
+    const here = hits.filter(i => i.place === c.name);
+    if (!here.length) return "";
+    return `<section class="mb-6">
+      <h2 class="mb-1 flex items-center gap-2 px-1 text-lg font-bold">
+        <span class="size-3 rounded-full" style="background:${c.color}"></span>${c.name}
+        <span class="font-normal text-soft">${here.length}</span></h2>
+      ${groupsHtml(here, rowHtml)}
+    </section>`;
+  }).join("");
+}
+function groupsHtml(list, row) {
+  return GROUPS.map(g => {
+    const rows = list.filter(i => i.group === g).sort(byName);
+    return rows.length ? `<h3 class="mb-1 mt-3 px-1 text-sm font-semibold text-soft">${esc(g)}</h3>${card(rows.map(r => row(r)).join(""))}` : "";
+  }).join("");
+}
+function onItemAction(e) {
+  const b = e.target.closest("[data-act]"); if (!b) return;
+  const { act, id } = b.dataset;
+  if (act === "plus") changeQty(id, 1);
+  if (act === "minus") changeQty(id, -1);
+  if (act === "del") removeItem(id);
+  if (act === "open") openItem(id);
+}
+$("list").addEventListener("click", onItemAction);
+
+/* ───────────── Einkaufsliste ───────────── */
+function suggestions() {
+  return [...products.values()].filter(p => !shopping.some(s => s.id === p.pid)).map(p => {
+    const total = totalOf(p.pid);
+    if (p.min > 0 && total < p.min) return { ...p, qty: p.min - total, why: total ? `nur noch ${total} von ${p.min}` : `aufgebraucht, Minimum ${p.min}` };
+    if (total === 0 && stockOf(p.pid).length) return { ...p, qty: 1, why: "aufgebraucht" };
+  }).filter(Boolean).sort(byName);
+}
+function shopRow(s) {
+  return `<li class="flex items-center gap-1 py-1.5 pr-2">
+    <button data-shop="toggle" data-id="${esc(s.id)}" role="checkbox" aria-checked="${s.done}" class="flex min-h-12 min-w-0 flex-1 items-center gap-3 rounded-xl pl-3 text-left active:bg-paper">
+      <span class="flex size-7 shrink-0 items-center justify-center rounded-full border-2 ${s.done ? "border-leaf bg-leaf text-white" : "border-soft"}" aria-hidden="true">${s.done ? "✓" : ""}</span>
+      <span class="min-w-0"><span class="block break-words font-medium leading-snug ${s.done ? "text-soft line-through" : ""}">${esc(s.name)}</span>
+      ${s.brand ? `<span class="block text-sm text-soft">${esc(s.brand)}</span>` : ""}</span>
+    </button>
+    <button data-shop="minus" data-id="${esc(s.id)}" aria-label="${esc(s.name)}: ${s.quantity > 1 ? "eins weniger" : "von der Liste nehmen"}" class="size-12 shrink-0 rounded-2xl bg-paper text-2xl font-semibold active:bg-line">${s.quantity > 1 ? "−" : "×"}</button>
+    <span class="min-w-8 shrink-0 text-center text-xl font-bold tabular-nums">${s.quantity}</span>
+    <button data-shop="plus" data-id="${esc(s.id)}" aria-label="${esc(s.name)}: eins mehr" class="size-12 shrink-0 rounded-2xl bg-leaf-soft text-2xl font-semibold text-leaf active:opacity-70">+</button>
+  </li>`;
+}
+let shopSig = "";
+function renderShop() {
+  const sug = suggestions(), sig = JSON.stringify([shopping, sug, loaded.shopping]);
+  if (sig === shopSig) return;
+  shopSig = sig;
+  const open = shopping.filter(s => !s.done), done = shopping.filter(s => s.done).sort(byName);
+  $("shopBadge").hidden = !open.length; $("shopBadge").textContent = open.length;
+  $("putAwayBar").hidden = !done.length;
+  $("putAwayBtn").textContent = done.length === 1 ? "1 Artikel einräumen" : `${done.length} Artikel einräumen`;
+  $("shopList").innerHTML =
+    (sug.length ? `<section class="mb-6 rounded-2xl bg-leaf-soft p-2 pl-4">
+      <div class="flex min-h-11 items-center justify-between"><h2 class="font-bold">Vorschläge</h2>
+        ${sug.length > 1 ? `<button data-shop="all" class="h-11 rounded-xl px-3 font-semibold text-leaf active:opacity-70">Alle übernehmen</button>` : ""}</div>
+      <ul>${sug.map(p => `<li class="flex items-center gap-1 py-1"><span class="min-w-0 flex-1 break-words leading-snug"><span class="font-medium">${esc(p.name)}</span>
+        <span class="block text-sm text-soft">${esc([p.brand, p.why].filter(Boolean).join(" · "))}</span></span>
+        <button data-shop="dismiss" data-id="${esc(p.pid)}" aria-label="${esc(p.name)} nicht mehr vorschlagen" class="size-12 shrink-0 text-2xl text-soft">×</button>
+        <button data-shop="take" data-id="${esc(p.pid)}" aria-label="${esc(p.name)} auf die Liste" class="h-12 min-w-12 shrink-0 rounded-2xl bg-leaf px-3 font-semibold text-white active:opacity-80">+${p.qty}</button></li>`).join("")}</ul>
+    </section>` : "") +
+    (open.length ? groupsHtml(open, shopRow) : "") +
+    (done.length ? `<h2 class="mb-1 mt-6 px-1 font-bold">Im Einkaufswagen</h2>${card(done.map(shopRow).join(""))}` : "") +
+    (!shopping.length ? emptyText(loaded.shopping ? "Die Einkaufsliste ist leer." : "") : "");
+}
+const takeSuggestion = p => addShop(p, p.qty);
+$("shopList").addEventListener("click", e => {
+  const b = e.target.closest("[data-shop]"); if (!b) return;
+  const { shop: act, id } = b.dataset, s = shopping.find(x => x.id === id), sug = suggestions();
+  if (act === "all") { sug.forEach(takeSuggestion); return toast(`${sug.length} Artikel übernommen`); }
+  if (act === "take") { const p = sug.find(x => x.pid === id); return p && takeSuggestion(p); }
+  if (act === "dismiss") {
+    stockOf(id).filter(i => i.quantity <= 0).forEach(i => write(() => fs.deleteDoc(ref(i.id))));
+    if (products.get(id)?.min) saveProduct({ ...products.get(id), min: 0 });
+    return;
+  }
+  if (!s) return;
+  if (act === "toggle") write(() => fs.updateDoc(ref(id, "shopping"), { done: !s.done }));
+  if (act === "plus") write(() => fs.updateDoc(ref(id, "shopping"), { quantity: fs.increment(1) }));
+  if (act === "minus" && s.quantity > 1) write(() => fs.updateDoc(ref(id, "shopping"), { quantity: fs.increment(-1) }));
+  else if (act === "minus") {
+    write(() => fs.deleteDoc(ref(id, "shopping")));
+    toast(`„${s.name}“ von der Liste genommen`, () => write(() => fs.setDoc(ref(id, "shopping"), { name: s.name, brand: s.brand, group: s.group, quantity: 1, done: s.done })));
+  }
+});
+attachSuggest($("shopInput"), $("shopBox"), { onPick: p => { addShop(p); $("shopInput").value = ""; } });
+$("shopForm").addEventListener("submit", e => {
+  e.preventDefault();
+  const name = $("shopInput").value.trim(); if (!name) return $("shopInput").focus();
+  addShop([...products.values()].find(p => fold(p.name) === fold(name)) ?? { name });
+  $("shopInput").value = ""; hideSuggest();
+});
+// Gekauftes nacheinander einräumen
+$("putAwayBtn").onclick = () => { putAway = shopping.filter(s => s.done).sort(byName).map(s => s.id); nextPutAway(); };
+function nextPutAway() {
+  while (putAway?.length) {
+    const s = shopping.find(x => x.id === putAway[0]);
+    if (!s) { putAway.shift(); continue; }
+    return products.has(s.id) ? openProduct(s.id, { qty: s.quantity }) : openNew({ name: s.name, brand: s.brand, group: s.group, qty: s.quantity, shopId: s.id });
+  }
+  putAway = null;
+}
+
+/* ───────────── Bottom-Sheet ───────────── */
+function openSheet(html, mode = null) {
+  sheetMode = mode;
+  // Kopfzeile bleibt beim Scrollen stehen, damit Abbrechen immer erreichbar ist
+  $("sheetBody").innerHTML = `<div class="sticky top-0 z-10 -mx-5 flex justify-end bg-white px-3 pt-2">
+    <button type="button" data-do="close" class="h-11 rounded-xl px-3 font-semibold text-leaf active:bg-paper">${mode?.type === "item" ? "Schließen" : "Abbrechen"}</button></div>${html}`;
+  if ($("sheet").hidden) { $("sheet").hidden = false; $("sheetBody").focus({ preventScroll: true }); }
+  $("sheetBody").scrollTop = 0; // erst nach dem Einblenden, sonst bleibt die alte Position stehen
+}
+function closeSheet(keepQueue) {
+  lookupToken++;
+  sheetMode = null;
+  if (keepQueue !== true) putAway = null;
+  document.activeElement?.blur();
+  $("sheet").hidden = true;
+  resumeCamera();
+}
+const btn2 = "mt-3 h-14 w-full rounded-2xl bg-paper text-lg font-semibold active:bg-line";
+const btn1 = "mt-6 h-14 w-full rounded-2xl bg-leaf text-lg font-semibold text-white active:opacity-80";
+const field = "mt-1 h-14 w-full rounded-2xl border border-line bg-white px-4 text-base font-normal placeholder:text-soft";
+const closeBtn = label => putAway
+  ? `<button type="button" data-do="skip" class="${btn2}">Überspringen</button><button type="button" data-do="close" class="${btn2}">Einräumen beenden</button>`
+  : `<button type="button" data-do="close" class="${btn2}">${label}</button>`;
+const stepper = (name, val, label) => `
+  <div class="flex items-center justify-between" data-stepper><label for="f_${name}" class="font-semibold">${label}</label>
+    <div class="flex items-center gap-2">
+      <button type="button" data-step="-1" aria-label="${label} verringern" class="size-14 rounded-2xl bg-paper text-2xl font-semibold active:bg-line">−</button>
+      <input id="f_${name}" name="${name}" inputmode="numeric" value="${val}" class="h-14 w-16 rounded-2xl border border-line text-center text-xl font-bold">
+      <button type="button" data-step="1" aria-label="${label} erhöhen" class="size-14 rounded-2xl bg-leaf-soft text-2xl font-semibold text-leaf active:opacity-70">+</button>
+    </div></div>`;
+const dot = p => `<span class="size-3 shrink-0 rounded-full" style="background:${PLACES.find(x => x.name === p).color}"></span>`;
+const mhdField = (iso = "") => `
+  <label for="f_mhd" class="mt-4 block font-semibold">Haltbar bis <span class="font-normal text-soft">(freiwillig)</span></label>
+  <div class="flex items-end gap-2">
+    <input id="f_mhd" name="mhd" type="text" inputmode="numeric" autocomplete="off" maxlength="60" value="${iso ? fmtDate(iso) : ""}" placeholder="z. B. 030127" class="${field} min-w-0 flex-1">
+    <div class="relative size-14 shrink-0 overflow-hidden rounded-2xl bg-leaf-soft text-leaf focus-within:outline-3 focus-within:outline-leaf">
+      <svg class="absolute inset-0 m-auto size-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/></svg>
+      <input type="date" data-cal value="${iso}" aria-label="Datum im Kalender wählen" class="absolute inset-0 size-full cursor-pointer appearance-none text-base opacity-0">
+    </div>
+  </div>
+  <p data-mhd class="mt-1 text-sm text-soft">iPhone: ins Feld tippen, nochmal tippen, „Text scannen“ wählen.</p>`;
+const stockFields = (qty, place) => `
+  ${stepper("quantity", qty, "Menge")}
+  <fieldset class="mt-4"><legend class="mb-1 font-semibold">Ort</legend>
+    <div class="grid grid-cols-2 gap-2">${PLACES.map(p => `
+      <label class="flex h-12 items-center gap-2 rounded-2xl border-2 border-line px-3 font-medium has-checked:border-leaf has-checked:bg-leaf-soft">
+        <input type="radio" name="place" value="${p.name}" ${p.name === place ? "checked" : ""} class="sr-only">${dot(p.name)}${p.name}</label>`).join("")}</div>
+  </fieldset>${mhdField()}`;
+const productFields = ({ name = "", brand = "", group = "" }) => `
+  <label class="block font-semibold">Name
+    <input name="name" required maxlength="120" autocomplete="off" value="${esc(name)}" placeholder="z. B. Hafermilch" class="${field}"></label>
+  <div data-namebox hidden class="mt-1 rounded-2xl border border-line"></div>
+  <div class="mt-4 grid grid-cols-2 gap-2">
+    <label class="block min-w-0 font-semibold">Marke
+      <input name="brand" maxlength="80" autocomplete="off" value="${esc(brand)}" placeholder="freiwillig" class="${field}"></label>
+    <label class="block min-w-0 font-semibold">Kategorie
+      <select name="group" class="${field} appearance-none">${["", ...GROUPS].map(g => `<option value="${esc(g)}" ${g === group ? "selected" : ""}>${g ? esc(g) : "Automatisch"}</option>`).join("")}</select></label>
+  </div>`;
+const queueHint = () => putAway ? `<p class="mb-2 font-semibold text-leaf">Einkauf einräumen, noch ${putAway.length}</p>` : "";
+const productHead = p => `${queueHint()}
+  <div class="flex items-start justify-between gap-3">
+    <div class="min-w-0"><h2 id="sheetTitle" class="break-words text-2xl font-bold">${esc(p.name)}</h2>
+      <p class="mt-1 text-soft">${esc([p.brand, p.group].filter(Boolean).join(" · "))}</p></div>
+    <button type="button" data-do="edit" data-pid="${esc(p.pid)}" class="h-11 shrink-0 rounded-xl bg-paper px-4 font-semibold active:bg-line">Bearbeiten</button>
+  </div>`;
+
+// Bekanntes Produkt: Bestand je Ort, darunter neue Menge einlagern
+function openProduct(pid, { qty = 1 } = {}) {
+  const p = products.get(pid);
+  if (!p) return toast("Produkt nicht mehr im Katalog");
+  const canTake = !putAway && totalOf(pid) > 0;
+  const modeBtn = (m, label) => `<button type="button" data-mode="${m}" aria-pressed="${m === "stock"}" class="h-13 rounded-xl text-lg font-semibold text-soft aria-pressed:bg-white aria-pressed:text-leaf aria-pressed:shadow">${label}</button>`;
+  openSheet(`${productHead(p)}
+    ${canTake ? `<div id="modes" class="mt-4 grid grid-cols-2 gap-1 rounded-2xl bg-line p-1">${modeBtn("stock", "Einlagern")}${modeBtn("take", "Entnehmen")}</div>` : ""}
+    <div id="batches" class="mt-4"></div>
+    ${canTake ? `<form data-form="take" data-pid="${esc(pid)}" hidden class="mt-5">
+      ${stepper("quantity", 1, "Menge")}<div id="takeFrom"></div>
+      <p data-take-error role="alert" class="mt-2 text-alarm"></p>
+      <button class="${btn1}">Entnehmen</button></form>` : ""}
+    <form data-form="stock" data-pid="${esc(pid)}" class="mt-5">${stockFields(qty, p.place)}
+      <button class="${btn1}">Einlagern</button></form>
+    ${putAway ? "" : `<button type="button" data-do="shop" data-pid="${esc(pid)}" class="${btn2}">Auf die Einkaufsliste</button>`}
+    ${closeBtn("Abbrechen")}`, { type: "product", id: pid });
+  renderBatches();
+}
+// Umschalten zwischen Einlagern und Entnehmen
+function setMode(m) {
+  document.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === m));
+  $("sheetBody").querySelectorAll("[data-form=stock], [data-form=take]").forEach(f => f.hidden = f.dataset.form !== m);
+  $("batches").hidden = m === "take";
+}
+// Bestände eines Produkts, zuerst ablaufende oben
+const availableOf = pid => stockOf(pid).filter(i => i.quantity > 0).sort((a, b) => (a.expiry || "9").localeCompare(b.expiry || "9"));
+function renderTakeFrom(list) {
+  const el = $("takeFrom"); if (!el) return;
+  if (!list.length) { $("modes").hidden = true; return setMode("stock"); }
+  $("modes").hidden = false;
+  const chosen = el.querySelector("input:checked")?.value, sel = list.some(i => i.id === chosen) ? chosen : list[0].id;
+  el.innerHTML = `<fieldset class="mt-4"><legend class="mb-1 font-semibold">${list.length > 1 ? "Woraus?" : "Aus"}</legend><div class="grid gap-2">${list.map(i => `
+    <label class="flex min-h-14 items-center gap-2 rounded-2xl border-2 border-line px-3 py-1 has-checked:border-leaf has-checked:bg-leaf-soft">
+      <input type="radio" name="from" value="${esc(i.id)}" ${i.id === sel ? "checked" : ""} class="sr-only">${dot(i.place)}
+      <span class="min-w-0 flex-1 leading-snug"><span class="block font-medium">${i.place}</span><span class="text-sm text-soft">${mhdHtml(i.expiry)}</span></span>
+      <span class="shrink-0 font-bold tabular-nums">${i.quantity} da</span></label>`).join("")}</div></fieldset>`;
+}
+let batchSig = "";
+function renderBatches() {
+  const el = $("batches"); if (!el) return;
+  const list = availableOf(sheetMode.id);
+  const html = list.length ? `<h3 class="mb-1 font-semibold">Im Vorrat: ${totalOf(sheetMode.id)}</h3><ul class="divide-y divide-line rounded-2xl border border-line">${list.map(i => `
+    <li class="flex items-center gap-1 py-1.5 pl-3 pr-2"><button type="button" data-act="open" data-id="${esc(i.id)}" class="min-h-12 min-w-0 flex-1 text-left leading-snug"><span class="flex items-center gap-2 font-medium">${dot(i.place)}${i.place} <span class="text-soft" aria-hidden="true">›</span></span>
+      <span class="text-sm text-soft">${mhdHtml(i.expiry)}</span></button>${qtyButtons(i)}</li>`).join("")}</ul>`
+    : `<p class="text-soft">Zurzeit nicht im Vorrat.</p>`;
+  if (html === batchSig && el.innerHTML) return;
+  batchSig = html; el.innerHTML = html;
+  renderTakeFrom(list);
+}
+
+// Neues Produkt anlegen und einlagern
+function openNew({ barcode = "", name = "", brand = "", group = "", place = "", qty = 1, hint = "", shopId = "" } = {}) {
+  openSheet(`${queueHint()}<h2 id="sheetTitle" class="text-2xl font-bold">Neues Produkt</h2>
+    ${hint ? `<p class="mt-1 text-soft">${esc(hint)}</p>` : ""}
+    <form data-form="new" data-barcode="${esc(barcode)}" data-shop-id="${esc(shopId)}" class="mt-5">${productFields({ name, brand, group })}
+      <div class="mt-4">${stockFields(qty, place || guessPlace(group))}</div>
+      <button class="${btn1}">Speichern und einlagern</button></form>${closeBtn("Abbrechen")}`);
+  const form = $("sheetBody").querySelector("form"), box = form.querySelector("[data-namebox]");
+  attachSuggest(form.elements.name, box, { onPick: p => {
+    box.hidden = true;
+    if (!barcode) return openProduct(p.pid, { qty: clampQty(form.elements.quantity.value) });
+    form.elements.name.value = p.name; form.elements.brand.value = p.brand; form.elements.group.value = p.group;
+  } });
+  form.elements.name.addEventListener("blur", () => setTimeout(() => box.hidden = true, 200));
+}
+
+// Produktdaten im Katalog ändern
+function openEdit(pid) {
+  const p = products.get(pid); if (!p) return;
+  openSheet(`<h2 id="sheetTitle" class="text-2xl font-bold">Produkt bearbeiten</h2>
+    <form data-form="edit" data-pid="${esc(pid)}" class="mt-5">${productFields(p)}
+      <label class="mt-4 block font-semibold">Mindestbestand <span class="font-normal text-soft">(freiwillig)</span>
+        <input name="min" inputmode="numeric" value="${p.min || ""}" placeholder="z. B. 2" class="${field}"></label>
+      <p class="mt-1 text-sm text-soft">Liegt weniger da, schlägt die Einkaufsliste Nachschub vor.</p>
+      <button class="${btn1}">Speichern</button></form>
+    ${stockOf(pid).length ? "" : `<button type="button" data-do="forget" data-pid="${esc(pid)}" class="${btn2} text-alarm">Aus dem Katalog löschen</button>`}
+    ${closeBtn("Abbrechen")}`);
+}
+
+// Einzelner Bestand: Menge, Verschieben, MHD, Löschen
+function openItem(id) {
+  const it = items.find(i => i.id === id); if (!it) return;
+  openSheet(`${productHead(products.get(it.pid))}<div id="itemLive" class="mt-4"></div>
+    <form data-form="move" data-id="${esc(id)}" class="mt-6">
+      <h3 class="mb-2 text-lg font-bold">Verschieben</h3>
+      ${it.quantity > 1 ? `<div class="mb-3">${stepper("quantity", it.quantity, "Anzahl")}</div>` : `<input type="hidden" name="quantity" value="1">`}
+      <div class="grid grid-cols-2 gap-2">${PLACES.filter(p => p.name !== it.place).map(p =>
+        `<button name="to" value="${p.name}" class="flex h-14 items-center gap-2 rounded-2xl border-2 border-line px-3 font-medium active:bg-paper">${dot(p.name)}${p.name}</button>`).join("")}</div>
+    </form>
+    <form data-form="mhd" data-id="${esc(id)}" class="mt-2">${mhdField(it.expiry)}
+      <button class="mt-2 h-12 w-full rounded-2xl bg-paper font-semibold active:bg-line">Datum übernehmen</button></form>
+    <button type="button" data-do="shop" data-pid="${esc(it.pid)}" class="${btn2}">Auf die Einkaufsliste</button>
+    <button type="button" data-do="delete" data-id="${esc(id)}" class="${btn2} text-alarm">Löschen</button>
+    ${closeBtn("Schließen")}`, { type: "item", id });
+  renderItemLive();
+}
+function renderItemLive() {
+  const it = items.find(i => i.id === sheetMode.id);
+  if (!it) { closeSheet(); return toast("Der Eintrag wurde gerade geändert"); }
+  const html = `<div class="flex items-center gap-1 rounded-2xl border border-line py-2 pl-3 pr-2"><span class="flex flex-1 items-center gap-2 font-medium">${dot(it.place)}${it.place}</span>${qtyButtons(it)}</div>`;
+  if ($("itemLive").dataset.sig === html) return;
+  $("itemLive").innerHTML = html; $("itemLive").dataset.sig = html;
+}
+
+$("sheet").addEventListener("click", e => {
+  if (e.target === $("sheet")) return closeSheet();
+  const step = e.target.closest("[data-step]");
+  if (step) { const f = step.closest("[data-stepper]").querySelector("input"); f.value = clampQty((parseInt(f.value, 10) || 1) + Number(step.dataset.step)); return; }
+  if (e.target.closest("[data-act]")) return onItemAction(e);
+  const mode = e.target.closest("[data-mode]"); if (mode) return setMode(mode.dataset.mode);
+  const b = e.target.closest("[data-do]"); if (!b) return;
+  const { do: act, pid, id } = b.dataset;
+  if (act === "close") closeSheet();
+  if (act === "skip") { putAway.shift(); closeSheet(true); nextPutAway(); }
+  if (act === "edit") openEdit(pid);
+  if (act === "shop") { closeSheet(); addShop(products.get(pid)); }
+  if (act === "delete") { closeSheet(); removeItem(id); }
+  if (act === "forget") { closeSheet(); write(() => fs.deleteDoc(ref(pid, "catalog"))); toast("Aus dem Katalog gelöscht"); }
+});
+// Kalender: unsichtbares Datumsfeld über dem Symbol, übernimmt die Auswahl in das Textfeld
+$("sheetBody").addEventListener("change", e => {
+  if (!e.target.matches("[data-cal]")) return;
+  const f = e.target.form.elements.mhd;
+  f.value = e.target.value ? fmtDate(e.target.value) : "";
+  f.dispatchEvent(new Event("input", { bubbles: true }));
+});
+$("sheetBody").addEventListener("click", e => {
+  if (e.target.matches("[data-cal]") && matchMedia("(hover: hover)").matches) try { e.target.showPicker(); } catch {}
+});
+$("sheetBody").addEventListener("input", e => {
+  if (e.target.name !== "mhd") return;
+  const out = e.target.form.querySelector("[data-mhd]"), iso = parseMhd(e.target.value);
+  e.target.form.querySelector("[data-cal]").value = iso ?? "";
+  out.className = "mt-1 text-sm " + (iso ? "font-semibold text-leaf" : "text-soft");
+  out.textContent = iso ? "Erkannt: " + isoDate(iso).toLocaleDateString("de-DE", { day: "numeric", month: "long", year: "numeric" })
+    : e.target.value.trim() ? "Noch kein Datum erkannt" : "Ohne Datum speichern ist möglich.";
+});
+$("sheetBody").addEventListener("submit", e => {
+  e.preventDefault();
+  const form = e.target, f = form.elements, kind = form.dataset.form;
+  if (!db) return toast("Noch keine Verbindung zur Datenbank");
+
+  let expiry = "";
+  if (f.mhd?.value.trim()) {
+    expiry = parseMhd(f.mhd.value);
+    if (!expiry) {
+      const out = form.querySelector("[data-mhd]");
+      out.className = "mt-1 text-sm font-semibold text-alarm"; out.textContent = "Kein gültiges Datum. Bitte als TTMMJJ eingeben oder leer lassen.";
+      return f.mhd.focus();
+    }
+  }
+  if (kind === "take") {
+    const it = items.find(i => i.id === form.querySelector("[name=from]:checked")?.value), n = clampQty(f.quantity.value);
+    if (!it || n > it.quantity) {
+      form.querySelector("[data-take-error]").textContent = it ? `Dort ${it.quantity === 1 ? "ist" : "sind"} nur ${it.quantity} da.` : "Nichts mehr da.";
+      return;
+    }
+    closeSheet();
+    toast(`${n} × „${it.name}“ entnommen`, () => changeQty(it.id, n));
+    return changeQty(it.id, -n); // meldet „aufgebraucht“, wenn nichts mehr da ist
+  }
+  if (kind === "move" || kind === "mhd") {
+    const it = items.find(i => i.id === form.dataset.id); if (!it) return closeSheet();
+    const n = kind === "mhd" ? it.quantity : Math.min(clampQty(f.quantity.value), it.quantity);
+    const to = kind === "mhd" ? it.place : e.submitter?.value;
+    if (!to) return;
+    closeSheet();
+    transfer(it, n, to, kind === "mhd" ? expiry : it.expiry);
+    return toast(kind === "mhd" ? "Datum gespeichert" : `${n > 1 ? n + " × " : ""}„${it.name}“ liegt jetzt: ${to}`);
+  }
+
+  let p = products.get(form.dataset.pid);
+  if (kind === "new" || kind === "edit") {
+    const name = f.name.value.trim(), brand = f.brand.value.trim(), barcode = kind === "new" ? form.dataset.barcode : p.barcode;
+    if (!name) return f.name.focus();
+    const group = f.group.value || guessGroup(name);
+    if (kind === "edit") {
+      saveProduct({ ...p, name, brand, group, min: Math.min(999, Math.max(0, parseInt(f.min.value, 10) || 0)) });
+      closeSheet();
+      return toast("Produkt gespeichert");
+    }
+    let pid = barcode ? "bc_" + barcode : [...products.values()].find(x => fold(x.name) === fold(name) && fold(x.brand) === fold(brand))?.pid;
+    if (!pid) { pid = slugPid(name, brand); if (products.has(pid)) pid += "-" + Date.now(); }
+    p = { pid, name, brand, barcode, group };
+  }
+  const qty = clampQty(f.quantity.value), place = f.place.value;
+  saveProduct({ ...p, place }); // merkt sich Produkt und letzten Ort für das nächste Mal
+  addStock(p, qty, place, expiry, form.dataset.shopId || p.pid);
+  if (putAway) putAway.shift();
+  closeSheet(true);
+  toast(`${qty} × „${p.name}“ eingelagert`);
+  nextPutAway();
+});
+$("addBtn").onclick = () => openNew();
+
+/* ───────────── Barcode-Verarbeitung ───────────── */
+async function fetchProduct(code) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 7000);
+  try {
+    const r = await fetch(`https://world.openfoodfacts.org/api/v0/product/${code}.json`, { signal: ctrl.signal });
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const p = (await r.json()).product;
+    if (!p) return null;
+    const name = (p.product_name_de || p.product_name || "").trim().slice(0, 120);
+    const brand = (p.brands || "").split(",")[0].trim().slice(0, 80);
+    const tags = (p.categories_tags || []).filter(t => t !== "en:plant-based-foods-and-beverages").join(" ");
+    const group = GROUP_RULES.find(r => r.off?.test(tags))?.g ?? (name ? guessGroup(name) : "");
+    return { name, brand, group, place: /frozen/.test(tags) ? "Tiefkühl" : /coffees/.test(tags) ? "Kaffeevorrat" : guessPlace(group) };
+  } finally { clearTimeout(timer); }
+}
+const findByCode = code => products.get("bc_" + code) ?? [...products.values()].find(p => p.barcode === code);
+
+async function handleBarcode(rawCode) {
+  const code = normCode(rawCode);
+  if (code.length < 8 || code.length > 14) return toast("Bitte 8 bis 14 Ziffern eingeben");
+  // Ohne geladene Daten würde ein bekanntes Produkt fälschlich als neu gelten
+  if (!loaded.items || !(loaded.catalog || denied.catalog)) return toast("Bestand ist noch nicht geladen");
+  pauseCamera();
+  const known = findByCode(code);
+  if (known) return openProduct(known.pid);
+
+  const token = ++lookupToken;
+  openSheet(`<h2 id="sheetTitle" class="text-2xl font-bold">Produkt wird gesucht …</h2>
+    <p class="mt-1 text-soft">Barcode ${code}</p>${closeBtn("Abbrechen")}`);
+  let info = null, hint;
+  try {
+    info = await fetchProduct(code);
+    hint = info?.name ? `Barcode ${code}` : "Dieses Produkt ist noch unbekannt. Einmal beschreiben, danach wird es beim Scannen erkannt.";
+  } catch { hint = "Produktsuche nicht erreichbar. Bitte selbst beschreiben, danach wird es beim Scannen erkannt."; }
+  if (token !== lookupToken) return; // Sheet wurde inzwischen geschlossen
+  const added = findByCode(code);    // Mitbewohner war schneller
+  added ? openProduct(added.pid) : openNew({ ...info, barcode: code, hint });
+}
+$("codeForm").addEventListener("submit", e => {
+  e.preventDefault();
+  const v = $("codeInput").value; $("codeInput").value = ""; $("codeInput").blur();
+  handleBarcode(v);
+});
+
+/* ───────────── Kamera ───────────── */
+let qr = null, camQueue = Promise.resolve(), lastScan = 0;
+const camState = () => { try { return qr ? qr.getState() : 1; } catch { return 1; } }; // 2 = scannt, 3 = pausiert
+
+function camMessage(text, retry) {
+  $("camMsg").hidden = !text;
+  $("camText").textContent = text || "";
+  $("camRetry").hidden = !retry;
+}
+// Start und Stopp laufen strikt nacheinander, auch bei schnellem Tab-Wechsel
+function syncCamera() { camQueue = camQueue.then(applyCamera).catch(console.error); }
+
+async function applyCamera() {
+  const want = unlocked && tab === "scan" && !document.hidden;
+  const running = camState() >= 2;
+  if (!want && qr) return releaseCamera();
+  if (!want || running) return;
+  if (!window.isSecureContext || !navigator.mediaDevices)
+    return camMessage("Die Kamera funktioniert nur über eine https-Adresse.", false);
+  if (!window.Html5Qrcode)
+    return camMessage("Scanner konnte nicht geladen werden. Bitte Seite neu laden.", false);
+  camMessage("Kamera startet …", false);
+  try {
+    const F = window.Html5QrcodeSupportedFormats;
+    qr = new window.Html5Qrcode("reader", { verbose: false, useBarCodeDetectorIfSupported: true, formatsToSupport: [F.EAN_13, F.EAN_8, F.UPC_A] });
+    await qr.start({ facingMode: "environment" }, {
+      fps: 10,
+      disableFlip: true,
+      qrbox: (w, h) => ({ width: Math.max(60, Math.floor(w * .88)), height: Math.max(60, Math.floor(Math.min(w * .5, h * .7))) }),
+      videoConstraints: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+    }, onScan, () => {});
+    camMessage("");
+    if (!$("sheet").hidden) pauseCamera();
+  } catch (e) {
+    console.error(e);
+    await releaseCamera();
+    camMessage(/NotAllowed|Permission/i.test(String(e))
+      ? "Kein Kamerazugriff. Bitte in den iPhone-Einstellungen für diese Website erlauben."
+      : "Kamera konnte nicht gestartet werden.", true);
+  }
+}
+// Instanz immer komplett verwerfen: Bei schnellem Wechsel bleibt html5-qrcode sonst in einem Zwischenzustand hängen
+async function releaseCamera() {
+  const old = qr; qr = null;
+  const stream = $("reader").querySelector("video")?.srcObject;
+  try { if (old && old.getState() >= 2) await old.stop(); } catch {}
+  stream?.getTracks().forEach(t => t.stop());
+  $("reader").innerHTML = "";
+}
+/* Scan-Töne. "ambient" beachtet den Stummschalter und unterbricht laufende Musik nicht. */
+let audio = null;
+function unlockAudio() { // iOS erlaubt Ton erst nach einer Berührung
+  try {
+    if (navigator.audioSession) navigator.audioSession.type = "ambient";
+    audio ??= new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state !== "running") audio.resume().catch(() => {});
+  } catch {}
+}
+["touchend", "click"].forEach(ev => document.addEventListener(ev, unlockAudio, { capture: true, passive: true }));
+// Je Ton: [Wellenform, Startfrequenz, Endfrequenz, Beginn, Dauer, Lautstärke], hart = gleichbleibend, sonst ausklingend
+const TONES = {
+  "Kasse":     { hard: true, notes: [["square", 1900, 1900, 0, .12, .25]] },
+  "Doppelt":   { hard: true, notes: [["square", 1500, 1500, 0, .07, .22], ["square", 2100, 2100, .11, .07, .22]] },
+  "Glocke":    { notes: [["sine", 1318, 1318, 0, .7, .5], ["sine", 2637, 2637, 0, .4, .2], ["sine", 3951, 3951, 0, .2, .1]] },
+  "Münze":     { notes: [["square", 988, 988, 0, .08, .2], ["square", 1319, 1319, .08, .4, .2]] },
+  "Blubb":     { notes: [["sine", 260, 900, 0, .13, .8], ["sine", 380, 1300, .13, .13, .7]] }
+};
+const RANDOM = "Zufällig";
+let toneChoice = store.get("vorratheineke_tone"), lastTone = "";
+if (toneChoice !== RANDOM && !TONES[toneChoice]) toneChoice = "Kasse";
+function beep() {
+  if (audio?.state !== "running") return;
+  let name = toneChoice;
+  if (name === RANDOM) { // nie zweimal derselbe Ton hintereinander
+    const rest = Object.keys(TONES).filter(n => n !== lastTone);
+    name = rest[Math.floor(Math.random() * rest.length)];
+  }
+  lastTone = name;
+  const { hard, notes } = TONES[name], now = audio.currentTime;
+  for (const [type, from, to, at, len, level] of notes) {
+    const osc = audio.createOscillator(), vol = audio.createGain(), t = now + at;
+    osc.type = type;
+    osc.frequency.setValueAtTime(from, t);
+    if (to !== from) osc.frequency.exponentialRampToValueAtTime(to, t + len);
+    vol.gain.setValueAtTime(0, t);
+    vol.gain.linearRampToValueAtTime(level, t + .005);
+    if (hard) { vol.gain.setValueAtTime(level, t + len - .01); vol.gain.linearRampToValueAtTime(0, t + len); }
+    else vol.gain.exponentialRampToValueAtTime(.001, t + len);
+    osc.connect(vol).connect(audio.destination);
+    osc.start(t); osc.stop(t + len + .01);
+  }
+}
+$("tones").innerHTML = [...Object.keys(TONES), RANDOM].map(n => `
+  <label class="flex h-12 items-center justify-center rounded-2xl border-2 border-line bg-white font-medium has-checked:border-leaf has-checked:bg-leaf-soft">
+    <input type="radio" name="tone" value="${n}" ${n === toneChoice ? "checked" : ""} class="sr-only">${n}</label>`).join("");
+$("tones").addEventListener("change", e => { toneChoice = e.target.value; store.set("vorratheineke_tone", toneChoice); });
+// Antippen spielt den Ton vor, auch wenn er schon gewählt ist
+$("tones").addEventListener("click", e => {
+  if (!e.target.matches("input")) return;
+  unlockAudio();
+  audio?.state === "running" ? setTimeout(beep) : audio?.resume().then(beep).catch(() => {});
+});
+function onScan(text) {
+  if (!$("sheet").hidden || Date.now() - lastScan < 1500) return;
+  lastScan = Date.now();
+  beep();
+  handleBarcode(text);
+}
+function pauseCamera() { if (camState() === 2) try { qr.pause(true); } catch {} }
+function resumeCamera() {
+  lastScan = Date.now(); // kurze Sperre, damit derselbe Artikel nicht sofort erneut aufgeht
+  if (camState() !== 3) return;
+  // Der iPhone-Textscan (MHD) nimmt der Seite die Kamera weg: dann neu starten statt fortsetzen
+  const track = $("reader").querySelector("video")?.srcObject?.getVideoTracks()[0];
+  if (!track || track.muted || track.readyState === "ended") { camQueue = camQueue.then(releaseCamera); return syncCamera(); }
+  try { qr.resume(); } catch {}
+}
+$("camRetry").onclick = syncCamera;
+document.addEventListener("visibilitychange", syncCamera);
+
+/* ───────────── Tabs ───────────── */
+let tabBeforeScan = "stock";
+$("scanCancel").onclick = () => showTab(tabBeforeScan);
+function showTab(t) {
+  if (t === "scan" && tab !== "scan") tabBeforeScan = tab;
+  tab = t;
+  $("viewStock").hidden = t !== "stock";
+  $("viewScan").hidden = t !== "scan";
+  $("viewShop").hidden = t !== "shop";
+  hideSuggest();
+  $("title").textContent = { stock: "Vorrat", scan: "Scanner", shop: "Einkauf" }[t];
+  document.querySelectorAll("[data-tab]").forEach(b => {
+    const on = b.dataset.tab === t;
+    b.classList.toggle("text-leaf", on);
+    b.classList.toggle("text-soft", !on);
+    on ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
+  });
+  syncCamera();
+}
+document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+
+/* ───────────── iOS-Tastatur: Sheet darüber schieben ───────────── */
+const vv = window.visualViewport;
+const onViewport = () => document.documentElement.style.setProperty("--kb",
+  Math.max(0, window.innerHeight - vv.height - vv.offsetTop) + "px");
+vv?.addEventListener("resize", onViewport);
+vv?.addEventListener("scroll", onViewport);
+
+/* ───────────── Update-Hinweis ───────────── */
+const APP_VERSION = Number(document.querySelector('meta[name="app-version"]').content);
+let newVersion = 0, lastCheck = 0;
+async function checkUpdate() {
+  if (document.hidden || newVersion || Date.now() - lastCheck < 60000) return;
+  lastCheck = Date.now();
+  try {
+    const r = await fetch(`${location.pathname}?check=${Date.now()}`, { cache: "no-store" });
+    const v = r.ok ? Number((await r.text()).match(/name="app-version" content="(\d+)"/)?.[1]) : 0;
+    if (v > APP_VERSION) { newVersion = v; $("updateBox").hidden = false; }
+  } catch {} // offline: beim nächsten Öffnen erneut prüfen
+}
+$("updateBtn").onclick = async () => {
+  $("updateBtn").disabled = true;
+  $("updateBtn").textContent = "Lädt …";
+  try {
+    // Noch nicht übertragene Buchungen erst abschließen, höchstens 5 Sekunden warten
+    if (db) await Promise.race([fs.waitForPendingWrites(db), new Promise(ok => setTimeout(ok, 5000))]);
+    await fetch(location.pathname + location.search, { cache: "reload" }); // Zwischenspeicher dieser Adresse erneuern
+  } catch {}
+  // Hat das Neuladen schon einmal nicht geholfen, eine frische Adresse benutzen
+  let tried = null;
+  try { tried = sessionStorage.getItem("vorratheineke_update"); sessionStorage.setItem("vorratheineke_update", newVersion); } catch {}
+  if (tried === String(newVersion)) location.replace(`${location.pathname}?v=${newVersion}`);
+  else location.reload();
+};
+document.addEventListener("visibilitychange", checkUpdate);
+checkUpdate();
+
+/* ───────────── Start ───────────── */
+drawDots();
+renderChips();
+if (store.get("vorratheineke_unlocked") === "1") unlock();
+</script>
+</body>
+</html>
